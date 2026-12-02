@@ -93,7 +93,6 @@ interface CardEditor {
   canvas: HTMLElement;
   button: HTMLButtonElement;
   resetButton: HTMLButtonElement;
-  hint: HTMLElement;
   status: HTMLElement | null;
 }
 
@@ -1602,7 +1601,8 @@ function syncLayers(): void {
     name.disabled = removed;
     name.addEventListener('click', () => {
       selectNode(cardId, node);
-      node.closest('.tpl')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      // only scrolls when the preview is off-screen; a visible card stays put
+      node.closest('.tpl-preview')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
 
     const eye = document.createElement('button');
@@ -1630,7 +1630,7 @@ function syncLayers(): void {
     const target = Array.from(row?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
       (btn) => btn.className === focusClass && !btn.disabled
     );
-    (target ?? row?.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus();
+    (target ?? row?.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
   }
 }
 
@@ -1882,7 +1882,6 @@ function setCardEditing(cardId: string, editing: boolean): void {
   if (!editing) clearSelection(cardId);
 
   editor.canvas.classList.toggle('canvas--editing', editing);
-  editor.hint.hidden = !editing;
   if (!editing) hideGuides(editor.canvas);
   activeCardId = editing ? cardId : activeCardId === cardId ? null : activeCardId;
   updateCardControls(cardId);
@@ -2054,14 +2053,6 @@ function bindCardEditors(): void {
       actions.append(button);
     }
 
-    // Spelling out the grid step / free-drag keys only while the card is
-    // actually in edit mode, so the gallery stays uncluttered otherwise.
-    const hint = document.createElement('p');
-    hint.className = 'tpl-edit-hint';
-    hint.textContent = studioUi.actions.editHint;
-    hint.hidden = true;
-    card.append(hint);
-
     canvas.addEventListener('pointerdown', (event) => {
       if (activeCardId !== cardId) return;
       const target = event.target;
@@ -2148,7 +2139,7 @@ function bindCardEditors(): void {
       event.preventDefault();
     });
 
-    cardEditors.set(cardId, { actions, canvas, button, resetButton, hint, status });
+    cardEditors.set(cardId, { actions, canvas, button, resetButton, status });
     canvasCards.set(canvas, cardId);
     applyRemovedState(cardId);
     updateCardControls(cardId);
@@ -2297,14 +2288,14 @@ function bindCardEditors(): void {
 }
 
 // ---------- export (PNG download / clipboard copy) ----------
-// Photo slots are optional: elements marked data-export-optional="photo"
-// are placeholder-hints for the preview only. When no photo was uploaded
-// they are dropped from the export clone, so the downloaded or copied PNG
-// comes out without the placeholder (see the alert on /templates).
+// Without an uploaded photo a slot exports as it previews — its striped
+// pattern and frame are part of the design, and dropping the slot would also
+// reflow the cards whose layout leans on it. Only the «drop a photo» hint text
+// and the dashed outline are left out (see `.canvas--exporting [data-nophoto]`
+// in vg.css).
 function exportFilter(node: Element): boolean {
   if (!(node instanceof HTMLElement)) return true;
   if (node.classList.contains('tpl-node-removed')) return false;
-  if (node.dataset.exportOptional === 'photo') return !!state.photo;
   if (node.dataset.exportIgnore === 'true') return false;
   return true;
 }

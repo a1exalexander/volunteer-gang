@@ -1,9 +1,9 @@
 ---
 // Optional photo slot overlaid on an export canvas (/templates studio).
 // The dashed placeholder is a preview-only hint: template-studio.ts fills the
-// slot with the single shared photo when one is uploaded, and its export
-// filter drops the whole slot (via data-export-optional) when the photo is
-// missing, so the downloaded/copied PNG never contains the placeholder.
+// slot with the single shared photo when one is uploaded; without one the
+// export hides the dashed outline and hint text (vg.css, .canvas--exporting),
+// so the downloaded/copied PNG never contains the placeholder.
 // `data-photo-slot` puts the slot on the card's photo layer (see the card
 // layering rules in vg.css): wherever the user drags it, it stays under the
 // copy — except while the drag itself is in flight.

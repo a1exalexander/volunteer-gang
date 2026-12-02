@@ -975,6 +975,11 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
 .tpl-preview { overflow: hidden; }
 .tpl-scale { transform: scale(0.32963); transform-origin: top left; }
 .tpl-actions { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+/* The button row must not size the card: in edit mode its buttons change
+   («Готово», «Скинути» appears), and a card that widens reflows the whole
+   wrapping gallery — the card being edited jumps rows. Contained, the row
+   takes the card's width (set by the preview) and wraps inside it. */
+.tpl-actions { contain: inline-size; align-self: stretch; }
 .tpl-actions button {
   display: inline-flex;
   align-items: center;
@@ -1193,6 +1198,10 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
 .tpl-remove-btn .tpl-btn-icon svg { width: 14px; height: 14px; display: block; }
 .canvas--exporting [data-tpl-edit-node] { box-shadow: none !important; }
 .canvas--exporting .tpl-edit-chrome { display: none !important; }
+/* No photo uploaded: the placeholder exports with its pattern, minus the
+   preview-only hint text and dashed outline */
+.canvas--exporting [data-nophoto] > * { visibility: hidden !important; }
+.canvas--exporting [data-nophoto][style*="dashed"] { border-color: transparent !important; }
 /* the toolbar only exists for the card being edited */
 .canvas:not(.canvas--editing) .tpl-edit-chrome { display: none !important; }
 
@@ -1218,11 +1227,9 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
 
 .tpl-edit-hint {
   margin: 0;
-  max-width: 356px;
   font-family: 'IBM Plex Mono', monospace;
   font-size: 11px;
   line-height: 1.5;
-  text-align: center;
   color: var(--dust);
 }
 
