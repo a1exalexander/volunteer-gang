@@ -4,7 +4,7 @@ import { fmtUAH, percentOf } from '../lib/format';
 import React from 'react';
 import type { IconType } from 'react-icons';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { FiAlertTriangle, FiCheck, FiCheckCircle, FiCopy, FiDownload, FiEdit3, FiHeart, FiRotateCcw, FiTrash2 } from 'react-icons/fi';
+import { FiAlertTriangle, FiCheck, FiCheckCircle, FiCopy, FiDownload, FiEdit3, FiEye, FiEyeOff, FiHeart, FiRotateCcw, FiTrash2 } from 'react-icons/fi';
 import TemplateLockup from './brand/TemplateLockup.astro';
 import TplPhotoSlot from './TplPhotoSlot.astro';
 
@@ -48,6 +48,8 @@ const actionIcons = {
   reset: iconMarkup(FiRotateCcw),
   remove: iconMarkup(FiTrash2),
   like: iconMarkup(FiHeart),
+  eye: iconMarkup(FiEye),
+  eyeOff: iconMarkup(FiEyeOff),
   // Feedback icons paired with the success/error action tooltips
   // («Збережено» / «Скопійовано» vs. their «Помилка …» variants).
   success: iconMarkup(FiCheckCircle),
@@ -72,6 +74,13 @@ const actionIcons = {
       <p class="panel-intro">
         {page.studio.panelIntro}
       </p>
+    </div>
+
+    <!-- Layers of the card being edited — filled by template-studio.ts
+         (syncLayers) and shown only while a card is in edit mode. -->
+    <div class="panel-layers" id="tpl-layers" hidden>
+      <span class="field-label">{page.studio.actions.layersTitle}</span>
+      <ol class="layers-list" id="tpl-layers-list"></ol>
     </div>
 
     <div class="field">

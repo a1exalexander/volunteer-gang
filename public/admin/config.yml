@@ -284,6 +284,12 @@ collections:
                   - { name: stretchHeightAriaLabel, label: 'ARIA розтягування по висоті', widget: string }
                   - { name: removeElementAriaLabel, label: 'ARIA видалення елемента', widget: string }
                   - { name: editHint, label: 'Підказка в режимі редагування', widget: text }
+                  - { name: boxWidthAriaLabel, label: 'ARIA ширини текстового блоку', widget: string }
+                  - { name: layersTitle, label: 'Заголовок списку шарів', widget: string }
+                  - { name: layerPhotoLabel, label: 'Назва шару з фото', widget: string }
+                  - { name: layerBlockLabel, label: 'Назва шару без тексту', widget: string }
+                  - { name: hideLayerAriaLabel, label: 'ARIA сховати шар', widget: string }
+                  - { name: showLayerAriaLabel, label: 'ARIA показати шар', widget: string }
               - name: labels
                 label: 'Базові підписи шаблонів'
                 widget: object

@@ -811,6 +811,60 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
 .swatch span { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.06em; color: var(--dust); text-transform: uppercase; }
 
 /* ---------- editable template labels ---------- */
+/* layers of the card in edit mode (template-studio.ts → syncLayers) */
+.panel-layers:not([hidden]) { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 20px; }
+.layers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  background: var(--ink);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.layer-row {
+  display: flex;
+  align-items: center;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--border);
+}
+.layer-row:last-child { border-bottom: 0; }
+.layer-row:hover { background: rgba(245, 241, 236, 0.06); }
+.layer-row.is-selected { border-left-color: var(--pink); background: rgba(255, 46, 136, 0.14); }
+.layer-name {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 8px 8px calc(10px + var(--depth, 0) * 14px);
+  background: none;
+  border: 0;
+  color: var(--chalk);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.layer-row.is-removed .layer-name { color: var(--dust); text-decoration: line-through; cursor: default; }
+.layer-eye {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 0;
+  color: var(--dust);
+  cursor: pointer;
+}
+.layer-eye:hover { color: var(--chalk); }
+.layer-name:focus-visible,
+.layer-eye:focus-visible { outline: 2px solid var(--bubble); outline-offset: -2px; }
+
 .panel-labels { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--border); padding-top: 20px; }
 .panel-labels-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .panel-intro--mini { margin: 0; font-size: 11px; }
@@ -1042,7 +1096,8 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
   touch-action: none;
   box-shadow: inset 0 0 0 6px rgba(201, 228, 0, 0.7), 0 0 0 3px rgba(13, 12, 12, 0.35);
 }
-.canvas--editing [data-tpl-edit-node]:hover {
+.canvas--editing [data-tpl-edit-node]:hover,
+.canvas--editing [data-tpl-edit-node].tpl-layer-hover {
   box-shadow: inset 0 0 0 6px rgba(255, 46, 136, 0.75), 0 0 0 3px rgba(13, 12, 12, 0.45);
 }
 /* Only while it is being moved does a layer climb over the copy — a photo you
@@ -1067,7 +1122,11 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
 /* …and so does the branch it hangs off, so a photo nested in a column can be
    dragged across the whole canvas instead of sliding under its column's
    neighbours. */
-.canvas--editing :has(.is-dragging, .is-scaling, .is-scaling-x, .is-scaling-y) { z-index: 4; }
+.canvas--editing [data-tpl-edit-node].is-scaling-box {
+  cursor: ew-resize;
+  z-index: 5;
+}
+.canvas--editing :has(.is-dragging, .is-scaling, .is-scaling-x, .is-scaling-y, .is-scaling-box) { z-index: 4; }
 /* ---- editing toolbar ----
    The selected element gets one little bar parked on its bottom-right corner:
    remove, then three resize grips — ↔ pulls the width only, ↕ the height only,
@@ -1121,6 +1180,10 @@ textarea.input:focus { outline: 2px solid var(--bubble); outline-offset: -1px; }
 .tpl-edit-handle--x::before { content: '↔'; }
 .tpl-edit-handle--y { cursor: ns-resize; }
 .tpl-edit-handle--y::before { content: '↕'; }
+/* text-box width: re-wraps the copy instead of scaling it (text only) */
+.tpl-edit-handle--box { cursor: ew-resize; }
+.tpl-edit-handle--box::before { content: '⇥'; }
+.tpl-edit-chrome button[hidden] { display: none; }
 .tpl-remove-btn {
   background: var(--pink);
   color: var(--chalk);

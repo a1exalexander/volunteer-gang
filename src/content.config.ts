@@ -185,6 +185,12 @@ const templatesPage = defineCollection({
             stretchHeightAriaLabel: z.string(),
             removeElementAriaLabel: z.string(),
             editHint: z.string(),
+            boxWidthAriaLabel: z.string(),
+            layersTitle: z.string(),
+            layerPhotoLabel: z.string(),
+            layerBlockLabel: z.string(),
+            hideLayerAriaLabel: z.string(),
+            showLayerAriaLabel: z.string(),
           }),
           labels: z.object({
             collect: z.string(),

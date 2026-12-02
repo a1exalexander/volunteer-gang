@@ -45,10 +45,14 @@ interface LayoutValue {
   y: number;
   scaleX: number;
   scaleY: number;
+  /** a text box's own layout width in canvas px — the copy re-wraps to it
+   *  instead of being scaled. Absent = the template's width. */
+  w?: number;
 }
 
-/** which way a resize handle pulls: both axes together, or one on its own */
-type ResizeAxis = 'both' | 'x' | 'y';
+/** which way a resize handle pulls: both axes together, one on its own, or
+ *  `box` — a text block's width, without scaling its copy */
+type ResizeAxis = 'both' | 'x' | 'y' | 'box';
 
 interface ActionIcons {
   download: string;
@@ -60,6 +64,8 @@ interface ActionIcons {
   success: string;
   error: string;
   like: string;
+  eye: string;
+  eyeOff: string;
 }
 
 type CardLayout = Record<string, LayoutValue>;
@@ -101,6 +107,8 @@ const SNAP_TOLERANCE = 10;
 const SCALE_STEP = 0.05;
 const SCALE_MIN = 0.35;
 const SCALE_MAX = 3;
+/** narrowest a text box can be pulled, in canvas px */
+const BOX_MIN_WIDTH = 40;
 
 /** the canvas box in its own pixels, plus the lines elements snap to */
 interface CanvasFrame {
@@ -111,7 +119,15 @@ interface CanvasFrame {
 }
 
 interface DragState {
-  mode: 'move' | 'scale';
+  mode: 'move' | 'scale' | 'box';
+  /** the stores as they were before this drag — pushed to undo if it changed */
+  before: HistorySnapshot;
+  /** for a box resize: the measured width the drag started from, the stored
+   *  width it started with (absent = the template's own), and what one canvas
+   *  px of pointer travel adds to it (negative for a box pinned to the right) */
+  originW: number;
+  originBoxW: number | undefined;
+  boxGain: number;
   /** for a resize: which axes the grabbed handle changes */
   axis: ResizeAxis;
   cardId: string;
@@ -217,6 +233,12 @@ interface StudioUiText {
     stretchHeightAriaLabel: string;
     removeElementAriaLabel: string;
     editHint: string;
+    boxWidthAriaLabel: string;
+    layersTitle: string;
+    layerPhotoLabel: string;
+    layerBlockLabel: string;
+    hideLayerAriaLabel: string;
+    showLayerAriaLabel: string;
     like: string;
     unlike: string;
   };
@@ -243,7 +265,13 @@ const UI_TEXT_FALLBACK: StudioUiText = {
     stretchHeightAriaLabel: 'Розтягнути елемент по висоті',
     removeElementAriaLabel: 'Видалити елемент',
     editHint:
-      'Елементи рухаються кроком 16 px і прилипають до країв, полів і центру. Alt — рухати вільно, стрілки — крок, Shift+стрілки — 4 кроки. Клік по елементу показує маркери: кутовий змінює розмір пропорційно, ↔ і ↕ розтягують окремо ширину чи висоту; Ctrl+стрілки — розтягнути виділене.',
+      'Елементи рухаються кроком 16 px і прилипають до країв, полів і центру. Alt — рухати вільно, стрілки — крок, Shift+стрілки — 4 кроки. Шар можна обрати кліком або в списку «Шари» зліва. Маркери: кутовий змінює розмір пропорційно, ↔ і ↕ розтягують ширину чи висоту, ⇥ змінює ширину текстового блоку без зміни шрифту; Ctrl+стрілки — розтягнути виділене. Cmd/Ctrl+Z — скасувати, Cmd/Ctrl+Shift+Z — повторити.',
+    boxWidthAriaLabel: 'Змінити ширину текстового блоку',
+    layersTitle: 'ШАРИ',
+    layerPhotoLabel: 'Фото',
+    layerBlockLabel: 'Блок',
+    hideLayerAriaLabel: 'Сховати шар',
+    showLayerAriaLabel: 'Показати шар',
     like: 'Вподобати',
     unlike: 'Вподобано',
   },
@@ -323,7 +351,7 @@ function readInitial(): State {
 }
 
 function readActionIcons(): ActionIcons {
-  const fallback: ActionIcons = { download: '', copy: '', edit: '', done: '', reset: '', remove: '', success: '', error: '', like: '' };
+  const fallback: ActionIcons = { download: '', copy: '', edit: '', done: '', reset: '', remove: '', success: '', error: '', like: '', eye: '', eyeOff: '' };
   const el = document.getElementById('vg-tpl-icons');
   if (!el?.textContent) return fallback;
   try {
@@ -338,6 +366,8 @@ function readActionIcons(): ActionIcons {
       success: typeof parsed.success === 'string' ? parsed.success : '',
       error: typeof parsed.error === 'string' ? parsed.error : '',
       like: typeof parsed.like === 'string' ? parsed.like : '',
+      eye: typeof parsed.eye === 'string' ? parsed.eye : '',
+      eyeOff: typeof parsed.eyeOff === 'string' ? parsed.eyeOff : '',
     };
   } catch {
     return fallback;
@@ -400,6 +430,64 @@ let drawerOpen = false;
 const formatResetters: Array<() => void> = [];
 let globalResetBtn: HTMLButtonElement | null = null;
 
+// ---------- undo / redo (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y) ----------
+// Covers the canvas edits: moves, resizes, text-box widths and removals. The
+// two stores are only ever replaced, never mutated in place (setLayoutValue,
+// removeNode…), so a snapshot is just a pair of references.
+interface HistorySnapshot {
+  layouts: LayoutStore;
+  removed: RemovedStore;
+}
+const HISTORY_LIMIT = 100;
+const undoStack: HistorySnapshot[] = [];
+const redoStack: HistorySnapshot[] = [];
+
+function snapshot(): HistorySnapshot {
+  return { layouts: editLayouts, removed: removedNodes };
+}
+
+/** call right before a canvas edit lands (or with the state a drag began in) */
+function recordHistory(before: HistorySnapshot = snapshot()): void {
+  undoStack.push(before);
+  if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+}
+
+function clearHistory(): void {
+  undoStack.length = 0;
+  redoStack.length = 0;
+}
+
+function applySnapshot(target: HistorySnapshot): void {
+  editLayouts = target.layouts;
+  removedNodes = target.removed;
+  persistLayouts();
+  persistRemoved();
+  cardEditors.forEach((_editor, cardId) => {
+    applyCardLayout(cardId);
+    applyRemovedState(cardId);
+    updateCardControls(cardId);
+  });
+}
+
+function stepHistory(redo: boolean): void {
+  if (dragState) return;
+  const from = redo ? redoStack : undoStack;
+  const to = redo ? undoStack : redoStack;
+  const target = from.pop();
+  if (!target) return;
+  to.push(snapshot());
+  applySnapshot(target);
+  trackTemplateEvent('card_history', { action: redo ? 'redo' : 'undo' });
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+  );
+}
+
 function trackTemplateEvent(action: string, params: Record<string, unknown> = {}): void {
   trackEvent('template_interaction', {
     section: 'templates',
@@ -432,7 +520,8 @@ function isLayoutValue(value: unknown): value is StoredLayoutValue {
     isFiniteNumber(point.y) &&
     (point.scale == null || isFiniteNumber(point.scale)) &&
     (point.scaleX == null || isFiniteNumber(point.scaleX)) &&
-    (point.scaleY == null || isFiniteNumber(point.scaleY))
+    (point.scaleY == null || isFiniteNumber(point.scaleY)) &&
+    (point.w == null || isFiniteNumber(point.w))
   );
 }
 
@@ -445,6 +534,7 @@ function toLayoutValue(point: StoredLayoutValue): LayoutValue {
     y: point.y ?? 0,
     scaleX: point.scaleX ?? uniform,
     scaleY: point.scaleY ?? uniform,
+    ...(point.w != null ? { w: point.w } : {}),
   };
 }
 
@@ -565,7 +655,7 @@ function persistLiked(): void {
 }
 
 function isDefaultLayoutValue(value: LayoutValue): boolean {
-  return value.x === 0 && value.y === 0 && value.scaleX === 1 && value.scaleY === 1;
+  return value.x === 0 && value.y === 0 && value.scaleX === 1 && value.scaleY === 1 && value.w == null;
 }
 
 function hasCardLayoutChanges(cardId: string): boolean {
@@ -1184,6 +1274,7 @@ function resizeHandleLabels(): Array<[ResizeAxis, string]> {
     ['x', studioUi.actions.stretchWidthAriaLabel],
     ['y', studioUi.actions.stretchHeightAriaLabel],
     ['both', studioUi.actions.resizeElementAriaLabel],
+    ['box', studioUi.actions.boxWidthAriaLabel],
   ];
 }
 
@@ -1265,6 +1356,8 @@ function placeChrome(cardId: string): void {
 
   const chrome = chromeFor(cardId, canvas);
   chrome.hidden = false;
+  const boxHandle = chrome.querySelector<HTMLElement>('[data-tpl-scale-handle="box"]');
+  if (boxHandle) boxHandle.hidden = !isTextBox(node);
 
   // The gallery shows the 1080px canvas at about a third of its size, which
   // would leave the buttons a few pixels wide — too small to aim at, let alone
@@ -1313,6 +1406,11 @@ function isPhotoContainer(node: HTMLElement): boolean {
   );
 }
 
+/** a block of copy, whose width can be changed so the text re-wraps */
+function isTextBox(node: HTMLElement): boolean {
+  return !!node.textContent?.trim() && !isPhotoContainer(node);
+}
+
 /** a photo laid over the whole canvas is the card's backdrop, not a slot */
 function isBackdrop(node: HTMLElement, canvas: HTMLElement): boolean {
   return node.offsetWidth >= canvas.offsetWidth * 0.98 && node.offsetHeight >= canvas.offsetHeight * 0.98;
@@ -1332,11 +1430,12 @@ function fitPhotoSlots(source: 'upload' | 'button'): void {
     return;
   }
 
+  const before = snapshot();
   let fitted = 0;
   cardEditors.forEach((editor, cardId) => {
     const canvas = editor.canvas;
     const done = new Set<string>();
-    const before = fitted;
+    const fittedBefore = fitted;
 
     canvas.querySelectorAll<HTMLElement>('[data-tpl-edit-node]').forEach((node) => {
       const key = node.dataset.tplEditNode;
@@ -1361,13 +1460,14 @@ function fitPhotoSlots(source: 'upload' | 'button'): void {
       fitted += 1;
     });
 
-    if (fitted > before) {
+    if (fitted > fittedBefore) {
       applyCardLayout(cardId);
       updateCardControls(cardId);
     }
   });
 
   if (!fitted) return;
+  recordHistory(before);
   persistLayouts();
   applyPhotoSizing();
   trackTemplateEvent('photo_slots_fitted', { source, slots: fitted });
@@ -1381,6 +1481,7 @@ function selectNode(cardId: string, node: HTMLElement): void {
   });
   node.classList.add('is-selected');
   placeChrome(cardId);
+  syncLayers();
 }
 
 function clearSelection(cardId: string): void {
@@ -1390,6 +1491,7 @@ function clearSelection(cardId: string): void {
     n.classList.remove('is-selected');
   });
   hideChrome(editor.canvas);
+  syncLayers();
 }
 
 function applyRemovedState(cardId: string): void {
@@ -1405,10 +1507,12 @@ function applyRemovedState(cardId: string): void {
   });
 
   if (!selectedNode(editor.canvas)) hideChrome(editor.canvas);
+  if (cardId === activeCardId) syncLayers();
 }
 
-function removeNode(cardId: string, key: string, source: 'button' | 'keyboard'): void {
+function removeNode(cardId: string, key: string, source: 'button' | 'keyboard' | 'layers'): void {
   if (!isNodeRemoved(cardId, key)) {
+    recordHistory();
     removedNodes = {
       ...removedNodes,
       [cardId]: [...(removedNodes[cardId] ?? []), key],
@@ -1418,6 +1522,131 @@ function removeNode(cardId: string, key: string, source: 'button' | 'keyboard'):
   applyRemovedState(cardId);
   updateCardControls(cardId);
   persistRemoved();
+}
+
+// ---------- layers list (sidebar) ----------
+// While a card is being edited the sidebar lists its editable elements, so a
+// small badge or a photo buried under copy can be picked without hunting for
+// it on the canvas. Picking one selects it exactly like a click would — drag,
+// grips, arrows and Delete all act on it — and the eye hides / restores it.
+const LAYER_HOVER_CLASS = 'tpl-layer-hover';
+
+function layerLabel(node: HTMLElement): string {
+  if (isPhotoContainer(node)) return studioUi.actions.layerPhotoLabel;
+  const text = node.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  if (!text) return studioUi.actions.layerBlockLabel;
+  return text.length > 32 ? `${text.slice(0, 31)}…` : text;
+}
+
+/** how many editable boxes this one sits inside — the row's indent */
+function layerDepth(node: HTMLElement, canvas: HTMLElement): number {
+  let depth = 0;
+  for (let parent = node.parentElement; parent && parent !== canvas; parent = parent.parentElement) {
+    if (parent.dataset.tplEditNode) depth += 1;
+  }
+  return depth;
+}
+
+/** the element a layer key stands for — the visible half when a photo and its
+ *  placeholder share one key */
+function layerNode(canvas: HTMLElement, key: string): HTMLElement | null {
+  const nodes = Array.from(canvas.querySelectorAll<HTMLElement>(`[data-tpl-edit-node="${key}"]`));
+  return nodes.find((node) => node.getClientRects().length > 0) ?? nodes[0] ?? null;
+}
+
+function syncLayers(): void {
+  const section = document.getElementById('tpl-layers');
+  const list = document.getElementById('tpl-layers-list');
+  if (!section || !list) return;
+
+  document.querySelectorAll(`.${LAYER_HOVER_CLASS}`).forEach((el) => el.classList.remove(LAYER_HOVER_CLASS));
+
+  const cardId = activeCardId;
+  const editor = cardId ? cardEditors.get(cardId) : undefined;
+  section.hidden = !editor;
+  if (!cardId || !editor) {
+    list.replaceChildren();
+    return;
+  }
+
+  // The list is rebuilt on every change; keep keyboard focus on the same row.
+  const focused = document.activeElement;
+  const focusRow = focused instanceof HTMLElement && list.contains(focused) ? focused.closest<HTMLElement>('li') : null;
+  const focusKey = focusRow?.dataset.layerKey;
+  const focusClass = focused instanceof HTMLElement ? focused.className : '';
+
+  const canvas = editor.canvas;
+  const selectedKey = selectedNode(canvas)?.dataset.tplEditNode;
+  const seen = new Set<string>();
+  const rows: HTMLElement[] = [];
+
+  canvas.querySelectorAll<HTMLElement>('[data-tpl-edit-node]').forEach((el) => {
+    const key = el.dataset.tplEditNode;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+
+    const node = layerNode(canvas, key) ?? el;
+    const removed = isNodeRemoved(cardId, key);
+
+    const row = document.createElement('li');
+    row.className = 'layer-row';
+    row.dataset.layerKey = key;
+    row.classList.toggle('is-selected', key === selectedKey);
+    row.classList.toggle('is-removed', removed);
+    row.style.setProperty('--depth', String(layerDepth(node, canvas)));
+
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.className = 'layer-name';
+    name.textContent = layerLabel(node);
+    name.disabled = removed;
+    name.addEventListener('click', () => {
+      selectNode(cardId, node);
+      node.closest('.tpl')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'layer-eye';
+    eye.setAttribute('aria-label', removed ? studioUi.actions.showLayerAriaLabel : studioUi.actions.hideLayerAriaLabel);
+    const eyeIcon = removed ? actionIcons.eyeOff : actionIcons.eye;
+    if (eyeIcon) eye.innerHTML = eyeIcon;
+    else eye.textContent = removed ? '○' : '●';
+    eye.addEventListener('click', () => {
+      if (removed) restoreNode(cardId, key);
+      else removeNode(cardId, key, 'layers');
+    });
+
+    row.addEventListener('pointerenter', () => node.classList.add(LAYER_HOVER_CLASS));
+    row.addEventListener('pointerleave', () => node.classList.remove(LAYER_HOVER_CLASS));
+    row.append(name, eye);
+    rows.push(row);
+  });
+
+  list.replaceChildren(...rows);
+
+  if (focusKey && focusClass) {
+    const row = rows.find((r) => r.dataset.layerKey === focusKey);
+    const target = Array.from(row?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+      (btn) => btn.className === focusClass && !btn.disabled
+    );
+    (target ?? row?.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus();
+  }
+}
+
+/** brings one removed element back (the eye toggle in the layers list) */
+function restoreNode(cardId: string, key: string): void {
+  if (!isNodeRemoved(cardId, key)) return;
+  recordHistory();
+  const keys = (removedNodes[cardId] ?? []).filter((k) => k !== key);
+  const nextRemoved = { ...removedNodes };
+  if (keys.length) nextRemoved[cardId] = keys;
+  else delete nextRemoved[cardId];
+  removedNodes = nextRemoved;
+  applyRemovedState(cardId);
+  updateCardControls(cardId);
+  persistRemoved();
+  trackTemplateEvent('card_element_restored', { card_id: cardId });
 }
 
 function restoreCardRemovals(cardId: string): void {
@@ -1438,8 +1667,43 @@ function applyOffset(cardId: string, node: HTMLElement): void {
 
   const base = node.dataset.tplEditBaseTransform ?? '';
   const unsquash = unsquashFactor(cardId, node);
-  node.style.transform = formatTransform(base, getLayoutValue(cardId, key), unsquash);
+  const value = getLayoutValue(cardId, key);
+  node.style.transform = formatTransform(base, value, unsquash);
   node.style.transformOrigin = unsquash[0] === 1 && unsquash[1] === 1 ? '' : pinnedOrigin(node);
+  applyBoxWidth(node, value.w);
+}
+
+// A text box's own width: the copy re-wraps to it at its own font size, unlike
+// a scale. The template's inline sizing is kept in data-* at registration, so
+// dropping the edit hands the element back exactly as it was. Only touched when
+// a width is (or was) set — writing '' to every node would wipe inline flex.
+const BOX_STYLE_PROPS = ['width', 'maxWidth', 'flexGrow', 'flexShrink'] as const;
+
+function applyBoxWidth(node: HTMLElement, width: number | undefined): void {
+  if (width != null) {
+    if (node.dataset.tplEditBoxed !== 'true') {
+      node.dataset.tplEditBoxed = 'true';
+      node.dataset.tplEditBaseBox = JSON.stringify(BOX_STYLE_PROPS.map((prop) => node.style[prop]));
+    }
+    node.style.width = `${width.toFixed(1)}px`;
+    node.style.maxWidth = 'none';
+    node.style.flexGrow = '0';
+    node.style.flexShrink = '0';
+    return;
+  }
+
+  if (node.dataset.tplEditBoxed !== 'true') return;
+  let saved: string[] = [];
+  try {
+    saved = JSON.parse(node.dataset.tplEditBaseBox ?? '[]');
+  } catch {
+    /* fall through to clearing */
+  }
+  BOX_STYLE_PROPS.forEach((prop, i) => {
+    node.style[prop] = saved[i] ?? '';
+  });
+  delete node.dataset.tplEditBoxed;
+  delete node.dataset.tplEditBaseBox;
 }
 
 // Repaints every node under one layout key — a photo and its placeholder
@@ -1622,6 +1886,8 @@ function setCardEditing(cardId: string, editing: boolean): void {
   if (!editing) hideGuides(editor.canvas);
   activeCardId = editing ? cardId : activeCardId === cardId ? null : activeCardId;
   updateCardControls(cardId);
+  syncLayers();
+  if (editing) document.getElementById('studio-panel')?.scrollTo({ top: 0, behavior: 'smooth' });
   trackTemplateEvent('card_edit_mode_changed', { card_id: cardId, enabled: editing });
 }
 
@@ -1633,8 +1899,10 @@ function finishDragging(): void {
     finalValue.x !== stateAtDrag.originX ||
     finalValue.y !== stateAtDrag.originY ||
     finalValue.scaleX !== stateAtDrag.originScaleX ||
-    finalValue.scaleY !== stateAtDrag.originScaleY;
-  dragState.node.classList.remove('is-dragging', 'is-scaling', 'is-scaling-x', 'is-scaling-y');
+    finalValue.scaleY !== stateAtDrag.originScaleY ||
+    finalValue.w !== stateAtDrag.originBoxW;
+  if (changed) recordHistory(stateAtDrag.before);
+  dragState.node.classList.remove('is-dragging', 'is-scaling', 'is-scaling-x', 'is-scaling-y', 'is-scaling-box');
   if (dragState.node.hasPointerCapture(dragState.pointerId)) {
     dragState.node.releasePointerCapture(dragState.pointerId);
   }
@@ -1645,7 +1913,7 @@ function finishDragging(): void {
     trackTemplateEvent('card_element_transformed', {
       card_id: stateAtDrag.cardId,
       mode: stateAtDrag.mode,
-      ...(stateAtDrag.mode === 'scale' ? { axis: stateAtDrag.axis } : {}),
+      ...(stateAtDrag.mode !== 'move' ? { axis: stateAtDrag.axis } : {}),
     });
   }
 }
@@ -1653,7 +1921,7 @@ function finishDragging(): void {
 /** the axis a grabbed handle resizes along ('both' when nothing was grabbed) */
 function readResizeAxis(handle: HTMLElement | null): ResizeAxis {
   const axis = handle?.dataset.tplScaleHandle;
-  return axis === 'x' || axis === 'y' ? axis : 'both';
+  return axis === 'x' || axis === 'y' || axis === 'box' ? axis : 'both';
 }
 
 /** the cursor-matching class worn while a resize is in flight */
@@ -1773,6 +2041,7 @@ function bindCardEditors(): void {
     setButtonLabel(resetButton, actionIcons.reset, studioUi.actions.reset);
     resetButton.addEventListener('click', () => {
       const hadEdits = hasCardEdits(cardId);
+      if (hadEdits) recordHistory();
       clearCardLayout(cardId);
       restoreCardRemovals(cardId);
       if (hadEdits) trackTemplateEvent('card_edits_reset', { card_id: cardId });
@@ -1808,7 +2077,17 @@ function bindCardEditors(): void {
       // selected one — the toolbar itself hangs off the canvas, not off it.
       const handle = target.closest<HTMLElement>('[data-tpl-scale-handle]');
       const axis = readResizeAxis(handle);
-      const node = handle ? selectedNode(canvas) : target.closest<HTMLElement>('[data-tpl-edit-node]');
+      const selected = selectedNode(canvas);
+      let node = handle ? selected : target.closest<HTMLElement>('[data-tpl-edit-node]');
+      // A layer picked in the sidebar stays the one that is dragged wherever
+      // it shows, even under copy sitting on top of it — unless the press lands
+      // on something inside it, which drills down into that child.
+      if (!handle && selected && node !== selected && !(node && selected.contains(node))) {
+        const box = selected.getBoundingClientRect();
+        if (event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom) {
+          node = selected;
+        }
+      }
       if (!node || !canvas.contains(node)) {
         clearSelection(cardId);
         return;
@@ -1827,9 +2106,18 @@ function bindCardEditors(): void {
       const width = Math.max(1, rect.width / viewScale);
       const height = Math.max(1, rect.height / viewScale);
       const [originX, originY] = originFraction(node);
+      // A box resize measures the pointer's travel in the element's own pixels,
+      // so it has to undo every scale the element sits under, its own included;
+      // a box pinned to the right grows leftwards, so the travel flips.
+      const pinnedRight = node.style.right !== '' && node.style.left === '';
+      const boxGain = (pinnedRight ? -1 : 1) / (inheritedScale(node)[0] || 1);
 
       dragState = {
-        mode: handle ? 'scale' : 'move',
+        mode: handle ? (axis === 'box' ? 'box' : 'scale') : 'move',
+        before: snapshot(),
+        originW: layoutValue.w ?? node.offsetWidth,
+        originBoxW: layoutValue.w,
+        boxGain,
         axis,
         cardId,
         key,
@@ -1871,9 +2159,19 @@ function bindCardEditors(): void {
 
     // Alt suspends the grid for the rare pixel-exact tweak.
     const free = event.altKey;
+    const current = getLayoutValue(dragState.cardId, dragState.key);
     let layoutValue: LayoutValue;
 
-    if (dragState.mode === 'scale') {
+    if (dragState.mode === 'box') {
+      // The width moves in whole grid steps from where it started (so the
+      // untouched width stays reachable); landing back on it drops the edit.
+      const travel = ((event.clientX - dragState.startX) / dragState.viewScale) * dragState.boxGain;
+      const delta = free ? travel : Math.round(travel / GRID_STEP) * GRID_STEP;
+      const w = delta === 0 ? dragState.originBoxW : Math.max(BOX_MIN_WIDTH, dragState.originW + delta);
+      layoutValue = { ...current, w };
+      if (w == null) delete layoutValue.w;
+      hideGuides(dragState.canvas);
+    } else if (dragState.mode === 'scale') {
       // Pull right/down to grow, left/up to shrink: the grabbed corner follows
       // the pointer. Measuring the travel against the corner's distance from
       // the point the element grows out of turns it into a factor on the scale
@@ -1890,6 +2188,7 @@ function bindCardEditors(): void {
       const grow = axis === 'both' ? (growX + growY) / 2 : axis === 'x' ? growX : growY;
 
       layoutValue = {
+        ...current,
         x: dragState.originX,
         y: dragState.originY,
         scaleX: axis === 'y' ? originScaleX : fitScale(originScaleX * (1 + grow), free),
@@ -1901,12 +2200,13 @@ function bindCardEditors(): void {
       const rawY = dragState.originY + (event.clientY - dragState.startY) / dragState.viewScale;
 
       if (free) {
-        layoutValue = { x: rawX, y: rawY, scaleX: dragState.originScaleX, scaleY: dragState.originScaleY };
+        layoutValue = { ...current, x: rawX, y: rawY, scaleX: dragState.originScaleX, scaleY: dragState.originScaleY };
         hideGuides(dragState.canvas);
       } else {
         const snapX = snapOffset(rawX, dragState.baseX, dragState.width, dragState.frame.guidesX);
         const snapY = snapOffset(rawY, dragState.baseY, dragState.height, dragState.frame.guidesY);
         layoutValue = {
+          ...current,
           x: snapX.offset,
           y: snapY.offset,
           scaleX: dragState.originScaleX,
@@ -1932,14 +2232,20 @@ function bindCardEditors(): void {
   // keys nudge it by whole grid steps — unless the user is typing in a form
   // field, where those keys must edit text.
   document.addEventListener('keydown', (event) => {
+    // event.code, not event.key: on a Ukrainian layout the Z key types «я».
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.code === 'KeyZ' || event.code === 'KeyY')) {
+      // inside a sidebar field the browser's own text undo applies
+      if (isTypingTarget(event.target)) return;
+      event.preventDefault();
+      stepHistory(event.code === 'KeyY' || event.shiftKey);
+      return;
+    }
+
     const nudge = ARROW_NUDGE[event.key];
     if (event.key !== 'Delete' && event.key !== 'Backspace' && !nudge) return;
     if (!activeCardId) return;
 
-    const target = event.target;
-    if (target instanceof HTMLElement) {
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
-    }
+    if (isTypingTarget(event.target)) return;
 
     const editor = cardEditors.get(activeCardId);
     const selected = editor?.canvas.querySelector<HTMLElement>('[data-tpl-edit-node].is-selected');
@@ -1953,6 +2259,7 @@ function bindCardEditors(): void {
       return;
     }
 
+    recordHistory();
     const current = getLayoutValue(activeCardId, key);
 
     // Ctrl/Cmd turns the arrows into a resize: ←/→ stretch the width, ↑/↓ the
@@ -1960,8 +2267,7 @@ function bindCardEditors(): void {
     if (event.ctrlKey || event.metaKey) {
       const scaleStep = event.shiftKey ? SCALE_STEP * 4 : SCALE_STEP;
       setLayoutValue(activeCardId, key, {
-        x: current.x,
-        y: current.y,
+        ...current,
         scaleX: nudge[0] ? fitScale(current.scaleX + nudge[0] * scaleStep, false) : current.scaleX,
         // ArrowUp points at -1 on the move grid; for a resize it means taller.
         scaleY: nudge[1] ? fitScale(current.scaleY - nudge[1] * scaleStep, false) : current.scaleY,
@@ -1979,10 +2285,9 @@ function bindCardEditors(): void {
 
     const step = event.shiftKey ? GRID_STEP * 4 : GRID_STEP;
     setLayoutValue(activeCardId, key, {
+      ...current,
       x: current.x + nudge[0] * step,
       y: current.y + nudge[1] * step,
-      scaleX: current.scaleX,
-      scaleY: current.scaleY,
     });
     applyLayoutKey(activeCardId, key);
     updateCardControls(activeCardId);
@@ -2385,6 +2690,7 @@ function resetAll(): void {
   editLayouts = {};
   removedNodes = {};
   cardFormats = {};
+  clearHistory();
 
   // 2. Drop the persisted overrides so a reload stays reset.
   [STORAGE_KEY, LAYOUT_STORAGE_KEY, REMOVED_STORAGE_KEY, FORMAT_STORAGE_KEY].forEach((key) => {
